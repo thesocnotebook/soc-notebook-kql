@@ -1,0 +1,52 @@
+// ============================================================================
+// 10 — DNS tunnelling volume
+// The SOC Notebook — free KQL hunts · https://thesocnotebook.beehiiv.com
+// ----------------------------------------------------------------------------
+// Category:      Network and DNS
+// What it finds: One client asking one domain for large numbers of long,
+//                unique subdomains. That is the shape of DNS tunnelling:
+//                data encoded into subdomain labels on the way out, answers
+//                carrying commands on the way back. Normal browsing reuses
+//                short names; tunnelling invents a new long name for every
+//                chunk of data, because it has to.
+// Tables:        DnsEvents (DNS server logs in Sentinel)
+// MITRE ATT&CK:  T1071.004 Application Layer Protocol: DNS;
+//                T1048.003 Exfiltration Over Unencrypted Non-C2 Protocol
+// Tuning notes:  - Honest table caveat: as with hunt 09, this needs DNS logs
+//                  ingested into DnsEvents. No table, no visibility.
+//                - Thresholds (100+ unique names, average length 40+ over
+//                  7 days) are a starting point. A busy estate may need
+//                  them higher; a small one can go lower. TotalNameChars
+//                  is a rough proxy for how much data the names could
+//                  carry.
+//                - Known noisy-but-legitimate sources exist: antivirus
+//                  cloud lookups, OCSP/certificate checks, some CDNs and
+//                  telemetry. Confirm what the parent domain belongs to,
+//                  then allowlist it by name if it is genuinely a service
+//                  you run.
+//                - ParentDomain here is simply the last two labels, so
+//                  domains under co.uk-style suffixes group under the
+//                  suffix rather than the registrable domain. Good enough
+//                  for a review list; refine if it bites.
+//                - A real hit is an incident, not a tuning exercise: isolate
+//                  the client, preserve the full query list, and work out
+//                  what data the names were carrying.
+// ============================================================================
+
+DnsEvents
+| where TimeGenerated > ago(7d)
+| where isnotempty(Name)
+| where not (Name endswith ".in-addr.arpa" or Name endswith ".ip6.arpa")
+| extend Labels = split(Name, ".")
+| where array_length(Labels) >= 3
+| extend ParentDomain = strcat(tostring(Labels[-2]), ".",
+                               tostring(Labels[-1]))
+| summarize Queries = count(),
+            UniqueNames = dcount(Name),
+            AvgNameLength = round(avg(strlen(Name)), 1),
+            TotalNameChars = sum(strlen(Name)),
+            FirstSeen = min(TimeGenerated),
+            LastSeen = max(TimeGenerated)
+          by ClientIP, ParentDomain
+| where UniqueNames >= 100 and AvgNameLength >= 40
+| order by TotalNameChars desc

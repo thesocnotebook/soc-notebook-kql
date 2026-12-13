@@ -1,0 +1,45 @@
+// ============================================================================
+// 02 — Device-code phishing
+// The SOC Notebook — free KQL hunts · https://thesocnotebook.beehiiv.com
+// ----------------------------------------------------------------------------
+// Category:      Identity
+// What it finds: Sign-ins using the device-code flow — the "enter this code
+//                on another device" login built for TVs, printers and
+//                meeting-room kit. Attackers start the flow themselves and
+//                trick a user into typing the attacker's code into
+//                Microsoft's real login page, MFA and all. The tokens land
+//                with the attacker, who can then register a rogue device
+//                and collect a Primary Refresh Token that survives password
+//                resets. In most tenants this flow is rare or unused, so
+//                every hit deserves a look.
+// Tables:        SigninLogs (Microsoft Entra ID sign-in logs in Sentinel)
+// MITRE ATT&CK:  T1528 Steal Application Access Token; T1078 Valid Accounts
+// Tuning notes:  - ResultType 0 is a successful sign-in — those matter most.
+//                  Failures show targeting, or a user who thought better of
+//                  it.
+//                - For each hit, check whether a new device was registered
+//                  for that user shortly afterwards. Device registrations
+//                  live in the Entra audit log (AuditLogs table, "Add
+//                  device" / "Register device" operations), which this
+//                  query does not cover — check it separately, and look
+//                  for device names you do not recognise.
+//                - Scripting user agents (python-requests and similar) on a
+//                  device-code sign-in are a bad sign.
+//                - If you find a rogue device: delete the device first, then
+//                  revoke the user's sessions, then reset credentials — in
+//                  that order.
+//                - Longer term, block the device-code flow with a
+//                  Conditional Access policy unless named kit truly needs
+//                  it.
+// ============================================================================
+
+SigninLogs
+| where TimeGenerated > ago(7d)
+| where AuthenticationProtocol == "deviceCode"
+| extend DeviceName = tostring(DeviceDetail.displayName),
+         OperatingSystem = tostring(DeviceDetail.operatingSystem),
+         Browser = tostring(DeviceDetail.browser)
+| project TimeGenerated, UserPrincipalName, IPAddress, Location,
+          AppDisplayName, ResultType, UserAgent, DeviceName,
+          OperatingSystem, Browser
+| order by TimeGenerated desc

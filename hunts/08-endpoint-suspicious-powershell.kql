@@ -1,0 +1,51 @@
+// ============================================================================
+// 08 — Suspicious PowerShell
+// The SOC Notebook — free KQL hunts · https://thesocnotebook.beehiiv.com
+// ----------------------------------------------------------------------------
+// Category:      Endpoint
+// What it finds: PowerShell launches carrying two or more of the classic
+//                obfuscation and download indicators: encoded commands,
+//                base64 decoding, download cradles, hidden windows and
+//                execution-policy bypass. Any single indicator has a
+//                legitimate explanation; two or more in one command line
+//                is where commodity malware and hands-on attackers live.
+//                Scoring keeps the review list short enough to actually
+//                review.
+// Tables:        DeviceProcessEvents (Microsoft Defender for Endpoint, in
+//                Sentinel or Defender advanced hunting)
+// MITRE ATT&CK:  T1059.001 Command and Scripting Interpreter: PowerShell;
+//                T1140 Deobfuscate/Decode Files or Information
+// Tuning notes:  - Management tooling (Intune, SCCM, RMM agents) is the usual
+//                  false positive, often with encoded commands. Allowlist
+//                  by InitiatingProcessFileName once confirmed, rather
+//                  than raising the threshold for everyone.
+//                - If the list is still long, raise the threshold to
+//                  Score >= 3; if you are retro-hunting a known incident,
+//                  drop it to 1 and accept the noise.
+//                - "-enc" also matches "-EncodedCommand", deliberately:
+//                  both are the same indicator and should only score once.
+//                - Command lines show the wrapper, not the payload. Pair
+//                  hits with PowerShell script block logging (Event 4104)
+//                  where you have it, and check what the process connected
+//                  to and wrote to disk afterwards.
+// ============================================================================
+
+DeviceProcessEvents
+| where TimeGenerated > ago(7d)
+| where FileName in~ ("powershell.exe", "pwsh.exe")
+| extend Score =
+      toint(ProcessCommandLine contains "-enc")
+    + toint(ProcessCommandLine contains "FromBase64String")
+    + toint(ProcessCommandLine contains "DownloadString")
+    + toint(ProcessCommandLine contains "DownloadFile")
+    + toint(ProcessCommandLine contains "Invoke-Expression")
+    + toint(ProcessCommandLine contains "Net.WebClient")
+    + toint(ProcessCommandLine contains "-WindowStyle Hidden")
+    + toint(ProcessCommandLine contains "-w hidden")
+    + toint(ProcessCommandLine contains "ExecutionPolicy Bypass")
+    + toint(ProcessCommandLine contains "-ep bypass")
+| where Score >= 2
+| project TimeGenerated, DeviceName, AccountName, Score,
+          ProcessCommandLine, InitiatingProcessFileName,
+          InitiatingProcessCommandLine
+| order by Score desc, TimeGenerated desc

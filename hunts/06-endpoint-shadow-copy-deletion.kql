@@ -1,0 +1,42 @@
+// ============================================================================
+// 06 — Shadow copy deletion
+// The SOC Notebook — free KQL hunts · https://thesocnotebook.beehiiv.com
+// ----------------------------------------------------------------------------
+// Category:      Endpoint
+// What it finds: The built-in Windows tools ransomware uses to destroy your
+//                recovery options before encrypting: vssadmin deleting
+//                shadow copies, wbadmin deleting the backup catalogue,
+//                bcdedit disabling recovery, wmic/PowerShell deleting
+//                shadow copies directly. On a workstation, this is rarely
+//                good news — and it often happens minutes before encryption
+//                starts, so treat hits as urgent until explained.
+// Tables:        DeviceProcessEvents (Microsoft Defender for Endpoint, in
+//                Sentinel or Defender advanced hunting)
+// MITRE ATT&CK:  T1490 Inhibit System Recovery
+// Tuning notes:  - Legitimate causes exist: backup software, storage admins
+//                  and some installers. The InitiatingProcess columns are
+//                  the tell — vssadmin spawned by a backup agent is
+//                  routine; vssadmin spawned by Word, a script host or an
+//                  unknown binary is not.
+//                - "bcdedit /set recoveryenabled no" and "bootstatuspolicy
+//                  ignoreallfailures" together are a ransomware classic.
+//                - Servers running backup jobs will be your repeat hits.
+//                  Allowlist by device and initiating process once you have
+//                  confirmed the job is genuine — do not just raise the
+//                  time window and hope.
+//                - Recon counts too: "vssadmin list shadows" on its own is
+//                  not in this query, but if you find deletion, search the
+//                  same device for the listing that preceded it.
+// ============================================================================
+
+DeviceProcessEvents
+| where TimeGenerated > ago(7d)
+| where (FileName in~ ("vssadmin.exe", "wbadmin.exe", "bcdedit.exe", "wmic.exe")
+         and ProcessCommandLine has_any ("delete", "resize",
+                                         "recoveryenabled", "bootstatuspolicy"))
+     or (ProcessCommandLine has "Win32_ShadowCopy"
+         and ProcessCommandLine has "delete")
+| project TimeGenerated, DeviceName, AccountName, FileName,
+          ProcessCommandLine, InitiatingProcessFileName,
+          InitiatingProcessCommandLine
+| order by TimeGenerated desc

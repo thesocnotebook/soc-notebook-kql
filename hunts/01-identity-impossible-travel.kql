@@ -1,0 +1,47 @@
+// ============================================================================
+// 01 — Impossible travel (and token replay signs)
+// The SOC Notebook — free KQL hunts · https://thesocnotebook.beehiiv.com
+// ----------------------------------------------------------------------------
+// Category:      Identity
+// What it finds: Successful sign-ins where the same user appears in two
+//                different countries less than two hours apart. Real travel
+//                occasionally explains this; a stolen session cookie or
+//                replayed token explains it more often, because the attacker
+//                signs in from their country while the user carries on in
+//                theirs. Infostealer logs make this a weekly occurrence in
+//                many tenants.
+// Tables:        SigninLogs (Microsoft Entra ID sign-in logs in Sentinel)
+// MITRE ATT&CK:  T1078 Valid Accounts; T1550.004 Web Session Cookie
+// Tuning notes:  - VPNs with foreign egress points are the usual false
+//                  positive. If your VPN exits in one or two countries,
+//                  exclude them or raise the window.
+//                - Service accounts and shared mailboxes signed in from
+//                  several places will show up; exclude known ones.
+//                - Only consecutive sign-ins are compared, which keeps the
+//                  list short. Widen MinutesBetween to 240 for a slower,
+//                  noisier review, or narrow to 60 for a tighter one.
+//                - A hit means: check travel and VPN use first, then look at
+//                  what the account touched. If it does not fit, revoke
+//                  sessions before resetting the password — a reset alone
+//                  does not end a stolen session.
+// ============================================================================
+
+SigninLogs
+| where TimeGenerated > ago(7d)
+| where ResultType == 0   // 0 = successful sign-in
+| extend Country = tostring(LocationDetails.countryOrRegion)
+| where isnotempty(Country)
+| order by UserPrincipalName asc, TimeGenerated asc
+| serialize
+| extend PrevUser = prev(UserPrincipalName),
+         PrevCountry = prev(Country),
+         PrevTime = prev(TimeGenerated),
+         PrevIP = prev(IPAddress)
+| where PrevUser == UserPrincipalName
+| where Country != PrevCountry
+| extend MinutesBetween = datetime_diff('minute', TimeGenerated, PrevTime)
+| where MinutesBetween < 120
+| project TimeGenerated, UserPrincipalName, PrevCountry, Country,
+          MinutesBetween, PrevIP, IPAddress, AppDisplayName,
+          RiskLevelDuringSignIn
+| order by TimeGenerated desc

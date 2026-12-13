@@ -1,0 +1,46 @@
+// ============================================================================
+// 04 — BEC mailbox rules
+// The SOC Notebook — free KQL hunts · https://thesocnotebook.beehiiv.com
+// ----------------------------------------------------------------------------
+// Category:      Email
+// What it finds: New or changed inbox rules that forward, redirect, delete,
+//                move or mark mail as read. After a mailbox compromise, the
+//                rule is how the attacker stays informed and stays hidden:
+//                replies to a fraudulent payment request get forwarded to
+//                the attacker, or quietly filed where the victim will never
+//                see them. Finding the rule is often how a BEC case starts.
+// Tables:        OfficeActivity (Microsoft 365 audit logs in Sentinel)
+// MITRE ATT&CK:  T1564.008 Hide Artifacts: Email Hiding Rules;
+//                T1114.003 Email Collection: Email Forwarding Rule
+// Tuning notes:  - Honest table caveat: this needs the Microsoft 365
+//                  connector ingesting OfficeActivity (Exchange workload).
+//                  EmailEvents cannot see rule creation at all, so if
+//                  OfficeActivity is not ingested, an empty result means
+//                  "no data", not "no rules".
+//                - Legitimate rules are common. Start with
+//                  SuspiciousAction == true, then look for rules that hide
+//                  mail in little-used folders (RSS Feeds, Archive,
+//                  Conversation History) or act on words like "invoice",
+//                  "payment" or "bank".
+//                - Rules created outside the user's working hours, or from
+//                  an unfamiliar ClientIP, deserve priority.
+//                - Rules made in Outlook on the web may appear as
+//                  UpdateInboxRules with thinner parameter detail; the
+//                  RuleParameters column is projected raw so you can see
+//                  exactly what was set.
+//                - A suspicious rule means treat the mailbox as compromised:
+//                  revoke sessions, reset the password, check MFA methods
+//                  and sent items, then remove the rule.
+// ============================================================================
+
+OfficeActivity
+| where TimeGenerated > ago(7d)
+| where OfficeWorkload == "Exchange"
+| where Operation in ("New-InboxRule", "Set-InboxRule", "UpdateInboxRules")
+| extend RuleParameters = tostring(Parameters)
+| extend SuspiciousAction = RuleParameters has_any (
+      "ForwardTo", "ForwardAsAttachmentTo", "RedirectTo",
+      "DeleteMessage", "MoveToFolder", "MarkAsRead")
+| project TimeGenerated, UserId, Operation, ClientIP,
+          SuspiciousAction, RuleParameters
+| order by SuspiciousAction desc, TimeGenerated desc

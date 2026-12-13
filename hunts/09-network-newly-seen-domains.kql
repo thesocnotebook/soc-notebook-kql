@@ -1,0 +1,51 @@
+// ============================================================================
+// 09 — Newly seen domains
+// The SOC Notebook — free KQL hunts · https://thesocnotebook.beehiiv.com
+// ----------------------------------------------------------------------------
+// Category:      Network and DNS
+// What it finds: Domains your estate queried in the last 24 hours that it
+//                had not asked for in the previous two weeks. Attackers
+//                rotate infrastructure constantly, so command-and-control
+//                and phishing domains are usually new to your logs even
+//                when they are not new to the internet. This is a review
+//                list, not a verdict: software updates and marketing
+//                trackers are newly seen too.
+// Tables:        DnsEvents (DNS server logs in Sentinel)
+// MITRE ATT&CK:  T1071.004 Application Layer Protocol: DNS;
+//                T1568 Dynamic Resolution
+// Tuning notes:  - Honest table caveat: DnsEvents needs DNS logs actually
+//                  ingested (for example Windows DNS Server via the Azure
+//                  Monitor Agent). Many tenants do not have it. No table
+//                  or no rows means no visibility, not no new domains.
+//                  Retention must also cover the full 15-day window.
+//                - The internal-suffix exclusions below (.local, .internal,
+//                  .lan, .home.arpa) are placeholders — replace them with
+//                  your own internal domain suffixes.
+//                - Prioritise by shape, not just volume: one client asking
+//                  for one odd domain repeatedly matters more than every
+//                  client asking for a new CDN hostname once.
+//                - "Newly seen by you" is not "newly registered". For
+//                  anything that looks wrong, check the domain's
+//                  registration age — days-old domains carrying logins or
+//                  payloads are rarely innocent.
+//                - Widen the baseline (ago(15d)) if your retention allows;
+//                  a longer memory makes the list shorter and better.
+// ============================================================================
+
+let KnownDomains =
+    DnsEvents
+    | where TimeGenerated between (ago(15d) .. ago(1d))
+    | distinct Name;
+DnsEvents
+| where TimeGenerated > ago(1d)
+| where isnotempty(Name)
+| where not (Name endswith ".in-addr.arpa" or Name endswith ".ip6.arpa")
+| where not (Name endswith ".local" or Name endswith ".internal"
+             or Name endswith ".lan" or Name endswith ".home.arpa")
+| join kind=leftanti KnownDomains on Name
+| summarize Queries = count(),
+            DistinctClients = dcount(ClientIP),
+            FirstSeen = min(TimeGenerated),
+            LastSeen = max(TimeGenerated)
+          by Name
+| order by Queries desc

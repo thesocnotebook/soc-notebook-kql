@@ -1,0 +1,45 @@
+// ============================================================================
+// 05 — Malicious URL clicks
+// The SOC Notebook — free KQL hunts · https://thesocnotebook.beehiiv.com
+// ----------------------------------------------------------------------------
+// Category:      Email
+// What it finds: Phishing or malware mail that was delivered to a mailbox
+//                AND had its link clicked. Delivered phish is a volume
+//                problem; clicked phish is a people problem. This join
+//                gives you the short list of who to call first, before
+//                credentials get harvested or a payload lands.
+// Tables:        EmailEvents, UrlClickEvents (Microsoft Defender for
+//                Office 365, in Sentinel or Defender advanced hunting)
+// MITRE ATT&CK:  T1566.002 Phishing: Spearphishing Link
+// Tuning notes:  - Honest table caveat: UrlClickEvents needs Defender for
+//                  Office 365 Safe Links click data. If the table is empty
+//                  or missing, check licensing and ingestion before
+//                  concluding nobody clicks anything.
+//                - IsClickedThrough == true is the worst row: the user was
+//                  shown a warning page and clicked anyway. Start there.
+//                - ActionType "ClickAllowed" includes links Safe Links let
+//                  through after checking; "ClickBlocked" rows are the
+//                  control working, so they are excluded here. Remove the
+//                  ActionType filter to see both.
+//                - Some clicks are security tooling detonating links, not
+//                  people. Check AccountUpn matches the recipient and the
+//                  IPAddress looks like the user's before raising an
+//                  incident.
+//                - Clicks can happen days after delivery. If you widen the
+//                  EmailEvents window for a retro-hunt, widen the
+//                  UrlClickEvents window to match.
+// ============================================================================
+
+EmailEvents
+| where TimeGenerated > ago(7d)
+| where DeliveryAction == "Delivered"
+| where ThreatTypes has_any ("Phish", "Malware")
+| join kind=inner (
+    UrlClickEvents
+    | where TimeGenerated > ago(7d)
+    | where ActionType == "ClickAllowed"
+) on NetworkMessageId
+| project ClickTime = TimeGenerated1, RecipientEmailAddress, AccountUpn,
+          SenderFromAddress, Subject, ThreatTypes, Url, IPAddress,
+          IsClickedThrough
+| order by IsClickedThrough desc, ClickTime desc
